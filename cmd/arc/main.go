@@ -32,6 +32,7 @@ import (
 	"github.com/basekick-labs/arc/internal/ingest"
 	"github.com/basekick-labs/arc/internal/license"
 	"github.com/basekick-labs/arc/internal/logger"
+	"github.com/basekick-labs/arc/internal/memtrim"
 	"github.com/basekick-labs/arc/internal/metrics"
 	"github.com/basekick-labs/arc/internal/mqtt"
 	"github.com/basekick-labs/arc/internal/queryregistry"
@@ -228,6 +229,9 @@ func main() {
 		ThreadCount:    cfg.Database.ThreadCount,
 		EnableWAL:      cfg.Database.EnableWAL,
 		TempDirectory:  cfg.Database.TempDirectory,
+		// Leak-investigation knobs (default 0 = historical behaviour).
+		ConnMaxLifetime:    time.Duration(cfg.Database.ConnMaxLifetimeSec) * time.Second,
+		MallocTrimInterval: time.Duration(cfg.Database.MallocTrimIntervalSec) * time.Second,
 		// S3 configuration for httpfs extension (enables DuckDB to query S3 directly)
 		S3Region:    cfg.Storage.S3Region,
 		S3AccessKey: cfg.Storage.S3AccessKey,
@@ -546,6 +550,9 @@ func main() {
 		log.Fatal().Err(err).Msg("Failed to initialize database")
 	}
 	shutdownCoordinator.Register("database", db, shutdown.PriorityDatabase)
+
+	// Periodic malloc_trim loop (no-op unless database.malloc_trim_interval_sec > 0).
+	db.StartMallocTrimLoop(context.Background())
 
 	// Test query
 	log.Info().Msg("Testing DuckDB connection...")
@@ -1594,6 +1601,60 @@ func main() {
 	}
 
 	server := api.NewServer(serverConfig, logger.Get("server"))
+
+	// Leak-investigation instrumentation: append glibc allocator (malloc_info),
+	// DuckDB duckdb_memory() per-tag, and connection-pool stats to /metrics,
+	// gathered at scrape time. Lets us graph the off-heap RSS climb's
+	// components (live vs freed-but-retained glibc, DuckDB-accounted vs the
+	// untracked remainder, pooled-conn population) without a debugger.
+	server.SetExtraMetricsProvider(func() string {
+		var b strings.Builder
+
+		ms := memtrim.MallocInfo()
+		if ms.Available {
+			b.WriteString("# HELP arc_glibc_system_bytes glibc malloc_info: total address space from OS (all arenas + mmap)\n")
+			b.WriteString("# TYPE arc_glibc_system_bytes gauge\n")
+			fmt.Fprintf(&b, "arc_glibc_system_bytes %d\n", ms.SystemBytes)
+			b.WriteString("# HELP arc_glibc_inuse_bytes glibc malloc_info: live working set (system - free)\n")
+			b.WriteString("# TYPE arc_glibc_inuse_bytes gauge\n")
+			fmt.Fprintf(&b, "arc_glibc_inuse_bytes %d\n", ms.InUseBytes)
+			b.WriteString("# HELP arc_glibc_free_bytes glibc malloc_info: freed-but-retained chunks (malloc_trim candidate)\n")
+			b.WriteString("# TYPE arc_glibc_free_bytes gauge\n")
+			fmt.Fprintf(&b, "arc_glibc_free_bytes %d\n", ms.FreeBytes)
+			b.WriteString("# HELP arc_glibc_mmap_bytes glibc malloc_info: memory served via mmap\n")
+			b.WriteString("# TYPE arc_glibc_mmap_bytes gauge\n")
+			fmt.Fprintf(&b, "arc_glibc_mmap_bytes %d\n", ms.MmapBytes)
+		}
+
+		memCtx, memCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer memCancel()
+		if tags, err := db.MemoryUsage(memCtx); err == nil {
+			b.WriteString("# HELP arc_duckdb_memory_bytes DuckDB duckdb_memory() usage per tag\n")
+			b.WriteString("# TYPE arc_duckdb_memory_bytes gauge\n")
+			for _, t := range tags {
+				fmt.Fprintf(&b, "arc_duckdb_memory_bytes{tag=%q} %d\n", t.Tag, t.Bytes)
+			}
+		}
+
+		ps := db.PoolStats()
+		b.WriteString("# HELP arc_db_pool_open_connections Open DuckDB pool connections\n")
+		b.WriteString("# TYPE arc_db_pool_open_connections gauge\n")
+		fmt.Fprintf(&b, "arc_db_pool_open_connections %d\n", ps.OpenConnections)
+		b.WriteString("# HELP arc_db_pool_in_use Connections currently in use\n")
+		b.WriteString("# TYPE arc_db_pool_in_use gauge\n")
+		fmt.Fprintf(&b, "arc_db_pool_in_use %d\n", ps.InUse)
+		b.WriteString("# HELP arc_db_pool_idle Idle connections\n")
+		b.WriteString("# TYPE arc_db_pool_idle gauge\n")
+		fmt.Fprintf(&b, "arc_db_pool_idle %d\n", ps.Idle)
+		b.WriteString("# HELP arc_db_pool_max_idle_closed_total Connections closed due to SetMaxIdleConns\n")
+		b.WriteString("# TYPE arc_db_pool_max_idle_closed_total counter\n")
+		fmt.Fprintf(&b, "arc_db_pool_max_idle_closed_total %d\n", ps.MaxIdleClosed)
+		b.WriteString("# HELP arc_db_pool_max_lifetime_closed_total Connections closed due to ConnMaxLifetime\n")
+		b.WriteString("# TYPE arc_db_pool_max_lifetime_closed_total counter\n")
+		fmt.Fprintf(&b, "arc_db_pool_max_lifetime_closed_total %d\n", ps.MaxLifetimeClosed)
+
+		return b.String()
+	})
 
 	// Register base routes
 	server.RegisterRoutes()
