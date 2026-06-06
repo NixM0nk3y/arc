@@ -69,6 +69,14 @@ type DatabaseConfig struct {
 	// binary. Empty disables the loader. Arc Enterprise only — gated by
 	// licenseClient.CanUseArcx() before this value reaches the DB layer.
 	ArcxExtensionPath string
+	// ConnMaxLifetimeSec recycles pooled DuckDB connections after this many
+	// seconds so their accumulated per-connection native state is released.
+	// 0 (default) keeps the historical "no limit" behaviour.
+	ConnMaxLifetimeSec int
+	// MallocTrimIntervalSec, when >0, runs a background malloc_trim loop that
+	// returns freed glibc arena pages to the OS on this cadence. 0 (default)
+	// leaves trimming to the existing cache-clear events.
+	MallocTrimIntervalSec int
 }
 
 type StorageConfig struct {
@@ -521,6 +529,9 @@ func Load() (*Config, error) {
 			EnableWAL:         v.GetBool("database.enable_wal"),
 			TempDirectory:     v.GetString("database.temp_directory"),
 			ArcxExtensionPath: v.GetString("database.arcx_extension_path"),
+
+			ConnMaxLifetimeSec:    v.GetInt("database.conn_max_lifetime_sec"),
+			MallocTrimIntervalSec: v.GetInt("database.malloc_trim_interval_sec"),
 		},
 		Storage: StorageConfig{
 			Backend:     v.GetString("storage.backend"),
@@ -803,8 +814,10 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("database.memory_limit", getDefaultMemoryLimit())
 	v.SetDefault("database.thread_count", getDefaultThreadCount())
 	v.SetDefault("database.enable_wal", true)
-	v.SetDefault("database.temp_directory", "./.tmp") // DuckDB query spill files (overflow, sort, join). Orphans swept at startup.
-	v.SetDefault("database.arcx_extension_path", "")  // Enterprise-only; gated by licenseClient.CanUseArcx()
+	v.SetDefault("database.temp_directory", "./.tmp")    // DuckDB query spill files (overflow, sort, join). Orphans swept at startup.
+	v.SetDefault("database.arcx_extension_path", "")     // Enterprise-only; gated by licenseClient.CanUseArcx()
+	v.SetDefault("database.conn_max_lifetime_sec", 0)    // 0 = no recycle (historical); >0 recycles pooled conns to release native state
+	v.SetDefault("database.malloc_trim_interval_sec", 0) // 0 = event-driven trim only; >0 runs a periodic malloc_trim loop
 
 	// Storage defaults
 	v.SetDefault("storage.backend", "local")
