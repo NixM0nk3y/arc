@@ -333,6 +333,13 @@ jobs:
           Homepage: https://github.com/basekick-labs/arc
           EOF
 
+          # Mark arc.toml as a dpkg conffile so upgrades preserve operator
+          # edits rather than overwriting them — the Debian equivalent of the
+          # RPM spec's `%config(noreplace)`. Without this, /etc/arc/arc.toml
+          # ships in the data archive and dpkg replaces it on every upgrade
+          # (silently resetting auth, memory limits, etc.).
+          echo /etc/arc/arc.toml > ${PKG_DIR}/DEBIAN/conffiles
+
           # Create postinst script
           cat > ${PKG_DIR}/DEBIAN/postinst << 'POSTINST'
           #!/bin/bash
@@ -345,16 +352,24 @@ jobs:
 
           # Set ownership
           chown -R arc:arc /var/lib/arc
-          chown arc:arc /etc/arc/arc.toml
+          if [ -f /etc/arc/arc.toml ]; then chown arc:arc /etc/arc/arc.toml; fi
 
-          # Reload systemd
           if command -v systemctl >/dev/null 2>&1; then
             systemctl daemon-reload
-            echo ""
-            echo "Arc installed successfully!"
-            echo "  Start:  sudo systemctl start arc"
-            echo "  Enable: sudo systemctl enable arc"
-            echo "  Logs:   sudo journalctl -u arc -f"
+            # $1=configure, $2=previously-installed version (empty on fresh install).
+            if [ -z "$2" ]; then
+              echo "Arc installed. Enable + start with:"
+              echo "  sudo systemctl enable --now arc"
+              echo "  Logs: sudo journalctl -u arc -f"
+            else
+              # Upgrade: re-assert enablement (recovers hosts left disabled by
+              # the old prerm) and restart into the new binary. Use `restart`
+              # (not try-restart) so the service also comes back up when a
+              # prior buggy prerm stopped it mid-upgrade — never leaves an
+              # enabled service down after a bump.
+              systemctl enable arc.service || true
+              systemctl restart arc.service || true
+            fi
           fi
           POSTINST
           chmod +x ${PKG_DIR}/DEBIAN/postinst
@@ -363,9 +378,14 @@ jobs:
           cat > ${PKG_DIR}/DEBIAN/prerm << 'PRERM'
           #!/bin/bash
           set -e
-          if command -v systemctl >/dev/null 2>&1; then
-            systemctl stop arc.service || true
-            systemctl disable arc.service || true
+          # $1 is "remove" / "purge" on real removal, "upgrade" during an
+          # upgrade. Only tear the unit down on removal; disabling on upgrade
+          # is what left the service masked-off after every package bump.
+          if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+            if command -v systemctl >/dev/null 2>&1; then
+              systemctl stop arc.service || true
+              systemctl disable arc.service || true
+            fi
           fi
           PRERM
           chmod +x ${PKG_DIR}/DEBIAN/prerm
