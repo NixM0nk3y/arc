@@ -88,6 +88,14 @@ type DatabaseConfig struct {
 	// pre-26.09.1 behavior where un-ordered SELECTs return rows in
 	// file/insertion order.
 	PreserveInsertionOrder bool
+	// ConnMaxLifetimeSec recycles pooled DuckDB connections after this many
+	// seconds so their accumulated per-connection native state is released.
+	// 0 (default) keeps the historical "no limit" behaviour.
+	ConnMaxLifetimeSec int
+	// MallocTrimIntervalSec, when >0, runs a background malloc_trim loop that
+	// returns freed glibc arena pages to the OS on this cadence. 0 (default)
+	// leaves trimming to the existing cache-clear events.
+	MallocTrimIntervalSec int
 }
 
 type StorageConfig struct {
@@ -840,6 +848,9 @@ func Load() (*Config, error) {
 			TempDirectory:          v.GetString("database.temp_directory"),
 			ArcxExtensionPath:      v.GetString("database.arcx_extension_path"),
 			PreserveInsertionOrder: v.GetBool("database.preserve_insertion_order"),
+
+			ConnMaxLifetimeSec:    v.GetInt("database.conn_max_lifetime_sec"),
+			MallocTrimIntervalSec: v.GetInt("database.malloc_trim_interval_sec"),
 		},
 		Storage: StorageConfig{
 			// Normalize once at load so the backend switch, the DuckDB
@@ -1532,6 +1543,8 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("database.temp_directory", "./.tmp")        // DuckDB query spill files (overflow, sort, join). Orphans swept at startup.
 	v.SetDefault("database.arcx_extension_path", "")         // Enterprise-only; gated by licenseClient.CanUseArcx()
 	v.SetDefault("database.preserve_insertion_order", false) // false = SQL-standard unordered results; ORDER BY queries unaffected
+	v.SetDefault("database.conn_max_lifetime_sec", 0)        // 0 = no recycle (historical); >0 recycles pooled conns to release native state
+	v.SetDefault("database.malloc_trim_interval_sec", 0)     // 0 = event-driven trim only; >0 runs a periodic malloc_trim loop
 
 	// Storage defaults
 	v.SetDefault("storage.backend", "local")

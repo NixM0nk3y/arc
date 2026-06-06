@@ -555,6 +555,21 @@ type Config struct {
 	// table function uses to locate parquet files. Set to the local
 	// storage backend's root path; ignored when ArcxExtensionPath is empty.
 	ArcxStorageRoot string
+
+	// ConnMaxLifetime bounds how long a pooled DuckDB connection is reused
+	// before being closed and reopened. Zero (the historical default) means
+	// connections live for the whole process — their per-connection native
+	// (C++/glibc) state accumulates unbounded, a leading suspect in the
+	// off-heap RSS climb. A finite value recycles connections so DuckDB frees
+	// that state back to the allocator. Wired from database.conn_max_lifetime_sec.
+	ConnMaxLifetime time.Duration
+
+	// MallocTrimInterval, when >0, starts a background loop that periodically
+	// calls memtrim.ReleaseToOS (malloc_trim) so glibc returns freed arena
+	// pages to the OS independently of the cache-clear events (compaction /
+	// delete / retention) that trigger it today. Wired from
+	// database.malloc_trim_interval_sec. Zero leaves the event-driven behaviour.
+	MallocTrimInterval time.Duration
 }
 
 // New creates a new DuckDB instance
@@ -571,8 +586,11 @@ func New(cfg *Config, logger zerolog.Logger) (*DuckDB, error) {
 
 	// Set connection pool limits optimized for query-heavy workloads
 	db.SetMaxOpenConns(cfg.MaxConnections)
-	db.SetMaxIdleConns(cfg.MaxConnections)  // Keep all connections idle-ready to avoid acquisition overhead
-	db.SetConnMaxLifetime(0)                // No lifetime limit - DuckDB handles connection health internally
+	db.SetMaxIdleConns(cfg.MaxConnections) // Keep all connections idle-ready to avoid acquisition overhead
+	// ConnMaxLifetime 0 (historical default) keeps connections for the whole
+	// process; a finite value recycles them so DuckDB releases accumulated
+	// per-connection native state. See Config.ConnMaxLifetime.
+	db.SetConnMaxLifetime(cfg.ConnMaxLifetime)
 	db.SetConnMaxIdleTime(10 * time.Minute) // Longer idle time to reduce connection churn
 
 	// Test connection
@@ -1473,11 +1491,75 @@ func azureScope(container string) string {
 	return "azure://" + container + "/"
 }
 
+// MemTag is one row of DuckDB's duckdb_memory() accounting: a memory category
+// (OBJECT_CACHE, EXTERNAL_FILE_CACHE, ALLOCATOR, ...) and its current usage.
+type MemTag struct {
+	Tag   string
+	Bytes int64
+}
+
+// MemoryUsage returns DuckDB's own memory accounting via duckdb_memory(),
+// aggregated per tag. This is what DuckDB believes it holds (bounded by
+// memory_limit); comparing the sum against process RSS / glibc in-use surfaces
+// the *untracked* native allocations that drive the off-heap RSS climb.
+func (d *DuckDB) MemoryUsage(ctx context.Context) ([]MemTag, error) {
+	rows, err := d.db.QueryContext(ctx,
+		`SELECT tag, CAST(SUM(memory_usage_bytes) AS BIGINT) FROM duckdb_memory() GROUP BY tag`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []MemTag
+	for rows.Next() {
+		var t MemTag
+		if err := rows.Scan(&t.Tag, &t.Bytes); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// PoolStats exposes the database/sql connection-pool counters (open, in-use,
+// idle, wait counts). Long-lived pooled connections accumulate per-connection
+// native state, so these track the population that ConnMaxLifetime recycles.
+func (d *DuckDB) PoolStats() sql.DBStats {
+	return d.db.Stats()
+}
+
+// StartMallocTrimLoop runs a background ticker that periodically asks glibc to
+// return freed arena pages to the OS, independent of the cache-clear events
+// that trigger ReleaseToOS today. No-op when MallocTrimInterval <= 0. The loop
+// exits when ctx is cancelled (graceful shutdown).
+func (d *DuckDB) StartMallocTrimLoop(ctx context.Context) {
+	interval := d.config.MallocTrimInterval
+	if interval <= 0 {
+		return
+	}
+	d.logger.Info().Dur("interval", interval).Msg("Starting periodic malloc_trim loop")
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if memtrim.ReleaseToOS() {
+					d.logger.Debug().Str("source", "periodic").Msg("Released glibc heap pages to OS")
+				}
+			}
+		}
+	}()
+}
+
 // ensureAzureLoaded installs and loads the azure extension and sets the Linux
 // curl transport. Like httpfs for S3, this MUST run before any
 // CREATE SECRET (TYPE AZURE) — including the runtime cold-tier secret created by
 // ConfigureAzure — and before the sandbox lockdown. Idempotent.
 func ensureAzureLoaded(db *sql.DB, logger zerolog.Logger) error {
+	// Install and load the azure extension
 	if _, err := db.Exec("INSTALL azure"); err != nil {
 		return fmt.Errorf("failed to install azure: %w", err)
 	}
