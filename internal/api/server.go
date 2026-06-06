@@ -34,6 +34,13 @@ type Server struct {
 	tlsCert        string
 	tlsKey         string
 
+	// extraMetrics, when set, returns additional Prometheus exposition text
+	// appended to the /metrics output. main.go wires it to gather glibc
+	// allocator (malloc_info), DuckDB duckdb_memory() per-tag, and connection
+	// pool stats — collected at scrape time so the leak's components are
+	// graphable without a debugger. Nil = no extra metrics.
+	extraMetrics func() string
+
 	// ready is the readiness flag surfaced by /ready (Kubernetes
 	// readiness probe; load-balancer health check). Zero = not ready
 	// (returns 503); non-zero = ready (returns 200). Starts at zero so
@@ -280,7 +287,18 @@ func (s *Server) metricsHandler(c *fiber.Ctx) error {
 
 	// Default to Prometheus text format
 	c.Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-	return c.SendString(m.PrometheusFormat())
+	out := m.PrometheusFormat()
+	if s.extraMetrics != nil {
+		out += s.extraMetrics()
+	}
+	return c.SendString(out)
+}
+
+// SetExtraMetricsProvider registers a function whose Prometheus exposition text
+// is appended to /metrics. Used to surface allocator/DuckDB/pool diagnostics
+// gathered at scrape time. Pass nil to clear.
+func (s *Server) SetExtraMetricsProvider(fn func() string) {
+	s.extraMetrics = fn
 }
 
 // apiMetricsHandler returns all metrics in JSON format (API v1)
