@@ -1685,6 +1685,19 @@ func main() {
 		b.WriteString("# HELP arc_db_pool_max_lifetime_closed_total Connections closed due to ConnMaxLifetime\n")
 		b.WriteString("# TYPE arc_db_pool_max_lifetime_closed_total counter\n")
 		fmt.Fprintf(&b, "arc_db_pool_max_lifetime_closed_total %d\n", ps.MaxLifetimeClosed)
+		// Saturation signals. in_use == max_open on a scrape only catches a
+		// momentary peak; wait_count/wait_seconds are monotonic and record every
+		// query that ever blocked on an exhausted pool — the direct evidence for
+		// the SELECT-1 healthcheck wedge (pool starved under compaction+query load).
+		b.WriteString("# HELP arc_db_pool_max_open_connections Configured max open connections (SetMaxOpenConns)\n")
+		b.WriteString("# TYPE arc_db_pool_max_open_connections gauge\n")
+		fmt.Fprintf(&b, "arc_db_pool_max_open_connections %d\n", ps.MaxOpenConnections)
+		b.WriteString("# HELP arc_db_pool_wait_count_total Total number of connections waited for (pool exhaustion events)\n")
+		b.WriteString("# TYPE arc_db_pool_wait_count_total counter\n")
+		fmt.Fprintf(&b, "arc_db_pool_wait_count_total %d\n", ps.WaitCount)
+		b.WriteString("# HELP arc_db_pool_wait_seconds_total Total time blocked waiting for a connection\n")
+		b.WriteString("# TYPE arc_db_pool_wait_seconds_total counter\n")
+		fmt.Fprintf(&b, "arc_db_pool_wait_seconds_total %g\n", ps.WaitDuration.Seconds())
 
 		return b.String()
 	})
