@@ -16,8 +16,8 @@ FROM debian:trixie
 
 LABEL maintainer="Nick Gregory <docker@openenterprise.co.uk>"
 
-ARG GOLANG_VERSION="1.26.3"
-ARG GOLANG_SHA256="9d89a3ea57d141c2b22d70083f2c8459ba3890f2d9e818e7e933b75614936565"
+ARG GOLANG_VERSION="1.26.4"
+ARG GOLANG_SHA256="ef758ae7c6cf9267c9c0ef080b8965f453d89ab2d25d9eb22de4405925238768"
 
 # .deb metadata — override at build time with --build-arg.
 ARG ARC_VERSION="26.06.2"
