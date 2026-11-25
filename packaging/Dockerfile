@@ -9,18 +9,18 @@
 # so the fork's patch stack rebases cleanly onto upstream).
 #
 # Build on an arm64 host (jarvis) or via buildx --platform=linux/arm64:
-#   docker build -f packaging/Dockerfile -t arc-deb:26.06.2-oe1 .
-#   packaging/extractdeb.sh arc-deb:26.06.2-oe1
-#     -> packaging/packages/arc_26.06.2-oe1_arm64.deb
+#   docker build -f packaging/Dockerfile -t arc-deb:26.09.4-oe1 .
+#   packaging/extractdeb.sh arc-deb:26.09.4-oe1
+#     -> packaging/packages/arc_26.09.4-oe1_arm64.deb
 FROM debian:trixie
 
 LABEL maintainer="Nick Gregory <docker@openenterprise.co.uk>"
 
-ARG GOLANG_VERSION="1.26.4"
-ARG GOLANG_SHA256="ef758ae7c6cf9267c9c0ef080b8965f453d89ab2d25d9eb22de4405925238768"
+ARG GOLANG_VERSION="1.26.10"
+ARG GOLANG_SHA256="3f4227ce7b206a513e794f1393adb473a07b46e94d18bd15d1c684bbb7319797"
 
 # .deb metadata — override at build time with --build-arg.
-ARG ARC_VERSION="26.06.2"
+ARG ARC_VERSION="26.09.4"
 ARG ARC_ITERATION="oe1"
 ARG ARC_ARCH="arm64"
 
