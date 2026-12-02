@@ -96,7 +96,7 @@ fi
 
 # Set ownership
 chown -R arc:arc /var/lib/arc
-if [ -f /etc/arc/arc.toml ]; then chown arc:arc /etc/arc/arc.toml; fi
+if [ -f /etc/arc/arc.toml ]; then chown root:arc /etc/arc/arc.toml; chmod 0640 /etc/arc/arc.toml; fi
 
 if command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload

@@ -8,7 +8,7 @@
 #
 # Requires an arm64 docker host (jarvis); the build is native (no qemu).
 ARC_VERSION   ?= 26.09.4
-ARC_ITERATION ?= oe2
+ARC_ITERATION ?= oe3
 ARC_ARCH      ?= arm64
 DEB_IMAGE     ?= arc-deb:$(ARC_VERSION)-$(ARC_ITERATION)
 CONTEXT       := ..
