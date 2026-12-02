@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/basekick-labs/arc/internal/metrics"
 	"github.com/basekick-labs/arc/internal/storage"
 	"github.com/rs/zerolog"
 )
@@ -799,6 +800,12 @@ func (m *Manager) CompactPartition(ctx context.Context, candidate Candidate) err
 	// SetOnCompactionComplete after the schedulers have started (#351).
 	onComplete := m.onCompactionComplete
 	m.mu.Unlock()
+
+	// Count the attempt in this process's metrics. Job.complete and Job.fail
+	// run in the compaction subprocess, whose registry nothing scrapes, so
+	// arc_compaction_jobs_* stayed at 0 (upstream #1343, fixed on main by
+	// #1347; this is the minimal backport for 26.09.x).
+	recordAttemptMetrics(jobSucceeded, jobInterrupted, result)
 
 	// Invalidate caches outside the lock — the callback performs IO (DuckDB Exec)
 	// and should not block stat reads or other concurrent compaction goroutines.
@@ -1869,4 +1876,22 @@ func enabledTiers(tiers []Tier) []Tier {
 		}
 	}
 	return out
+}
+
+// recordAttemptMetrics counts one compaction attempt from the subprocess
+// result in the server's metrics. An interrupted attempt (the cycle's context
+// was cancelled) counts toward the total only, as neither success nor failure.
+func recordAttemptMetrics(succeeded, interrupted bool, result *SubprocessJobResult) {
+	mt := metrics.Get()
+	mt.IncCompactionJobs()
+	switch {
+	case succeeded:
+		mt.IncCompactionSuccess()
+		mt.IncCompactionFilesCompacted(int64(result.FilesCompacted))
+		mt.IncCompactionBytesRead(result.BytesBefore)
+		mt.IncCompactionBytesWritten(result.BytesAfter)
+	case interrupted:
+	default:
+		mt.IncCompactionFailed()
+	}
 }
